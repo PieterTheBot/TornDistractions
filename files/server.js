@@ -10,7 +10,7 @@ const clean = s => String(s || '').replace(/[<>&"]/g, '').trim().slice(0, 20);
 const server = http.createServer((req, res) => {
   if (req.url === '/healthz') return res.end('ok');
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end(fs.readFileSync(path.join(__dirname, 'public', 'index.html')));
+  res.end(fs.readFileSync(path.join(__dirname, 'index.html')));
 });
 const wss = new WebSocketServer({ server });
 const rooms = new Map();
