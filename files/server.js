@@ -2,6 +2,7 @@ const http = require('http'), fs = require('fs'), path = require('path'), crypto
 const { WebSocketServer } = require('ws');
 const PORT = process.env.PORT || 3000;
 const MAXT = 25;
+const WINDOW = 30000, MAXD = 25;   // Torn: 30-second window, distraction capped at level 25
 const W = { p: { n: 'SMG', d: [100, 160] }, s: { n: 'Blowgun', d: [60, 100] }, m: { n: 'Cattle Prod', d: [70, 130] }, g: { n: 'Grenade', d: [20, 40] } };
 const rand = (a, b) => a + Math.random() * (b - a);
 const rid = n => [...Array(n)].map(() => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('');
@@ -10,7 +11,8 @@ const clean = s => String(s || '').replace(/[<>&"]/g, '').trim().slice(0, 20);
 const server = http.createServer((req, res) => {
   if (req.url === '/healthz') return res.end('ok');
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end(fs.readFileSync(path.join(__dirname, 'index.html')));
+  const f = ['public/index.html', 'index.html'].map(p => path.join(__dirname, p)).find(fs.existsSync);
+  res.end(fs.readFileSync(f));
 });
 const wss = new WebSocketServer({ server });
 const rooms = new Map();
@@ -21,11 +23,27 @@ function newRoom() {
     S: { status: 'lobby', t0: 0, def: { hp: 3000, max: 3000, str: 100, spd: 100, dex: 100, def: 100 }, att: {}, lobby: {}, bench: [], botN: 0, log: [] }
   };
 }
-const mkAtt = (name, bot) => ({ name, bot, hp: 2000, dist: 0, turns: 0, g: false });
+const mkAtt = (name, bot) => ({ name, bot, hp: 2000, dist: 0, turns: 0, g: false, last: 0 });
 function addLog(R, m, c) {
   const S = R.S;
   S.log.unshift({ m, c: c || '', t: S.t0 ? ((Date.now() - S.t0) / 1000).toFixed(1) + 's' : '0.0s' });
   S.log = S.log.slice(0, 40); R.dirty = true;
+}
+
+// Distraction level D for attacker `id` = number of OTHER attackers who made an aggressive action
+// within the last 30 s AND since this attacker's own last action (own action resets it to 0). Capped at 25.
+function distOf(S, id, now) {
+  const me = S.att[id]; let n = 0;
+  for (const o in S.att) {
+    if (o === id) continue;
+    const t = S.att[o].last;
+    if (t && now - t <= WINDOW && t > me.last) n++;
+  }
+  return Math.min(MAXD, n);
+}
+function refreshDist(R) {
+  const now = Date.now();
+  for (const id in R.S.att) { const d = distOf(R.S, id, now); if (R.S.att[id].dist !== d) { R.S.att[id].dist = d; R.dirty = true; } }
 }
 
 // returns a denial message, or null when the hit was applied
@@ -38,29 +56,36 @@ function doHit(R, id, w) {
   if (a.turns >= MAXT) return `You’ve used all ${MAXT} of your turns.`;
   if (w === 'g' && a.g) return 'You’ve already thrown your grenade.';
   if (w !== 'g' && !a.g) return 'Throw your grenade first — it unlocks your other weapons.';
-  const d = S.def, k = a.dist; a.turns++;
-  const dexE = d.dex * (1 - .25 * k), miss = Math.max(0, (dexE - 100) / (dexE + 100));
+  const now = Date.now(), d = S.def, k = distOf(S, id, now); a.turns++;
+  // Suppression debuff: Defense and Dexterity are multiplied by 1 / 2^D
+  const defE = d.def / 2 ** k, dexE = d.dex / 2 ** k;
+  const miss = Math.max(0, (dexE - 100) / (dexE + 100));
+  // Aggression debuff: after this turn the defender gets a turn with probability 1 / (D + 1)
+  const respChance = 1 / (k + 1), responds = Math.random() < respChance;
   const cls = a.bot ? '' : 'me';
-  if (Math.random() < miss) addLog(R, `${a.name} missed with ${W[w].n} (distraction ${k})`, cls);
+  let txt;
+  if (Math.random() < miss) txt = `${a.name} missed with ${W[w].n}`;
   else {
-    const defE = Math.max(25, d.def * (1 - .25 * k));
-    const dmg = Math.round(rand(...W[w].d) * 100 / defE * (a.g && w !== 'g' ? 1.1 : 1));
+    const dmg = Math.round(rand(...W[w].d) * 200 / (100 + defE));
     d.hp = Math.max(0, d.hp - dmg);
-    addLog(R, `${a.name} hit with <b>${W[w].n}</b> for <b>${dmg}</b> (distraction ${k})`, cls);
-    if (k === 3) addLog(R, `★ PERFECT ROTATION — ${a.name} exploited max distraction`, 'ok');
+    txt = `${a.name} hit with <b>${W[w].n}</b> for <b>${dmg}</b>`;
   }
   if (w === 'g') a.g = true;
-  for (const o in S.att) if (o !== id) S.att[o].dist = Math.min(3, S.att[o].dist + 1);
-  a.dist = 0;
-  if (d.hp <= 0) { S.status = 'won'; addLog(R, 'Defender eliminated. Nice rotation!', 'ok'); }
-  R.dirty = true; return null;
+  a.last = now;                                   // every attack is an aggressive action
+  if (d.hp <= 0) { S.status = 'won'; addLog(R, txt, cls); addLog(R, 'Defender eliminated. Nice rotation!', 'ok'); refreshDist(R); R.dirty = true; return null; }
+  addLog(R, `${txt} · D=${k}, defender response chance ${Math.round(respChance * 100)}% → ${responds ? 'it responds' : 'no response'}`, cls);
+  if (k > 0 && k === Object.keys(S.att).length - 1) addLog(R, `★ PERFECT ROTATION — every other attacker hit before ${a.name}`, 'ok');
+  if (responds) defTurn(R, id);
+  refreshDist(R); R.dirty = true; return null;
 }
 
-function defAttack(R) {
-  const S = R.S, live = Object.keys(S.att).filter(i => !S.att[i].bot && S.att[i].hp > 0);
-  if (!live.length) return;
-  const a = S.att[live[Math.floor(Math.random() * live.length)]];
-  const dmg = Math.round(rand(40, 80) * S.def.str / 100);
+// Defender's turn against the attacker who just hit. Strength = damage, Speed = accuracy (simulator settings).
+function defTurn(R, id) {
+  const S = R.S, a = S.att[id];
+  if (a.bot) return addLog(R, `Defender turned on ${a.name} (bots can’t be hurt)`, 'bad');
+  if (a.hp <= 0) return;
+  if (Math.random() > Math.min(0.95, 0.6 * S.def.spd / 100)) return addLog(R, `Defender swung at ${a.name} and missed`, 'bad');
+  const dmg = Math.round(rand(60, 100) * S.def.str / 100);
   a.hp = Math.max(0, a.hp - dmg); addLog(R, `Defender hit ${a.name} for ${dmg}`, 'bad');
   if (!Object.values(S.att).some(x => x.bot || x.hp > 0)) { S.status = 'lost'; addLog(R, 'All attackers are down.', 'bad'); }
 }
@@ -76,7 +101,7 @@ function hostAct(R, m) {
     case 'reset':
       if (S.status === 'lobby' && !S.t0) return 'Nothing to reset — the fight hasn’t started yet.';
       S.status = 'lobby'; S.t0 = 0; d.hp = d.max; R.botNext = {}; R.defNext = 0; S.log = [];
-      for (const i in S.att) Object.assign(S.att[i], { hp: 2000, dist: 0, turns: 0, g: false });
+      for (const i in S.att) Object.assign(S.att[i], { hp: 2000, dist: 0, turns: 0, g: false, last: 0 });
       addLog(R, 'Fight reset.'); break;
     case 'admit': {
       if (S.att[id]) return 'That attacker is already in the fight.';
@@ -123,9 +148,7 @@ function tick() {
         if (S.status !== 'live') break;
       }
     }
-    if (S.status !== 'live') continue;
-    if (!R.defNext) R.defNext = now + 2500;
-    if (now >= R.defNext) { R.defNext = now + 2500 * 100 / Math.max(25, S.def.spd); defAttack(R); }
+    refreshDist(R);   // levels decay as the 30-second window expires
   }
 }
 function broadcast() {
