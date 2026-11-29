@@ -68,6 +68,8 @@ input{font:500 14px 'Inter',sans-serif;padding:9px 12px;border:1px solid var(--b
 .pop{background:var(--panel);border:1px solid var(--bd);border-radius:10px;padding:20px;max-width:340px;box-shadow:0 10px 30px rgba(0,0,0,.3)}
 .pop p{margin:8px 0 16px;font-size:14px;color:var(--mid);line-height:1.5}
 .wb.off{opacity:.4}
+.dtab{border-collapse:collapse;font-size:12px;margin-top:8px}.dtab td,.dtab th{border:1px solid var(--bd);padding:4px 12px;text-align:right}
+#distCard ul{margin:10px 0;padding-left:18px;font-size:13px;color:var(--mid);line-height:1.6}#distCard summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--blue)}
 </style>
 </head>
 <body>
@@ -114,6 +116,16 @@ input{font:500 14px 'Inter',sans-serif;padding:9px 12px;border:1px solid var(--b
     <div class="bottom">
       <div class="card logp"><div class="logh"><span>Action</span><span>Time</span></div><div class="logb" id="log"></div></div>
       <div class="card st"><div class="stt">Group Status</div><div id="group"></div></div>
+    </div>
+    <div class="card" id="distCard"><div class="stt">How distraction works</div>
+      <div class="hint" id="distLive"></div>
+      <ul>
+        <li><b>Level D</b> = how many other attackers have made an aggressive action against the defender in the last <b>30 seconds</b>, counted since <i>your own</i> last action. Your own action resets your level to 0. Maximum level is 25.</li>
+        <li><b>Aggression debuff:</b> after each of your turns the defender gets a turn only <b>1 time in D+1</b>. With N attackers (N = D+1) it responds 1 in N times.</li>
+        <li><b>Suppression debuff:</b> the defender’s Defense and Dexterity are multiplied by <b>1 / 2<sup>D</sup></b> — halved for every additional attacker.</li>
+        <li>Every attacker sees their <i>own</i> level. Every weapon use counts as an aggressive action here.</li>
+      </ul>
+      <details><summary>Suppression table</summary><div id="distTable"></div></details>
     </div>
   </div>
 
@@ -192,10 +204,10 @@ function render(){
   bn.textContent=st==='lobby'?'Waiting for the host to start the fight…':st==='live'?'Fight in progress':st==='won'?'VICTORY — the defender is down':'DEFEAT — every attacker is down';
   const dist=isAdmin?0:(me?me.dist:0);
   $('defHp').textContent=`${d.hp}/${d.max}`;$('defBar').style.width=Math.max(0,d.hp/d.max*100)+'%';
-  const dE=Math.round(Math.max(25,d.def*(1-.25*dist))),xE=Math.round(d.dex*(1-.25*dist));
+  const fm=v=>v>=10?Math.round(v):+v.toFixed(1),dE=d.def/2**dist,xE=d.dex/2**dist;
   const chip=(k,v,neg)=>`<div class="chip${neg?' neg':''}"><div class="v">${v}</div><div class="k">${k}</div></div>`;
-  $('defChips').innerHTML=chip('STRENGTH',d.str)+chip('SPEED',d.spd)+chip('DEXTERITY',isAdmin?d.dex:xE,xE<d.dex)+chip('DEFENSE',isAdmin?d.def:dE,dE<d.def);
-  $('badge').hidden=isAdmin;$('badgeN').textContent=dist;$('badge').className='badge l'+dist;
+  $('defChips').innerHTML=chip('STRENGTH',d.str)+chip('SPEED',d.spd)+chip('DEXTERITY',fm(xE),dist>0)+chip('DEFENSE',fm(dE),dist>0)+chip('RESPONDS',Math.round(100/(dist+1))+'%',dist>0);
+  renderInfo(dist);$('badge').hidden=isAdmin;$('badgeN').textContent=dist;$('badge').className='badge l'+Math.min(dist,3);
   if(me&&!isAdmin){
     $('youName').textContent=esc(me.name).toUpperCase();$('youName').textContent=me.name.toUpperCase();
     $('youHp').textContent=`${me.hp}/2000`;$('youBar').style.width=me.hp/20+'%';
@@ -211,6 +223,15 @@ function render(){
     return `<div class="mr"><div class="mt"><span class="${m?'me':''}">${esc(a.name)}${a.bot?' 🤖':''}</span><span class="hud dim">${a.turns}/${MAXT}</span></div><div class="tk"><i class="${m?'me':''}" style="width:${a.turns/MAXT*100}%"></i></div></div>`}).join('')||'<div class="dim">No attackers yet</div>';
   if(isAdmin)renderAdmin();
 }
+function renderInfo(D){
+  const t=$('distTable');
+  if(!t.innerHTML){let r='<table class="dtab"><tr><th>Level</th><th>Reduction</th><th>10,000,000 becomes…</th></tr>';
+    for(let i=1;i<=10;i++)r+=`<tr><td>${i}</td><td>${((1-1/2**i)*100).toFixed(2)}%</td><td>${Math.round(1e7/2**i).toLocaleString('en-US')}</td></tr>`;
+    t.innerHTML=r+'</table>'}
+  $('distLive').innerHTML=isAdmin
+    ?'Each attacker sees their own level — check “In the attack” for every attacker’s current D.'
+    :`Your level: <b>D = ${D}</b> (N = ${D+1}) · the defender responds to your next turn <b>${(100/(D+1)).toFixed(D>5?1:0)}%</b> of the time · its Defense and Dexterity are at <b>${(100/2**D).toFixed(D>5?2:D?1:0)}%</b> of normal (−${((1-1/2**D)*100).toFixed(2)}%).`;
+}
 function renderAdmin(){
   const d=S.def,att=S.att;
   const waiting=Object.keys(S.lobby||{}).map(i=>({id:i,name:S.lobby[i].name,bot:false})).concat(S.bench.map(b=>({...b,bot:true})));
@@ -220,7 +241,7 @@ function renderAdmin(){
     <div style="display:flex;gap:8px;margin:10px 0;flex-wrap:wrap"><button class="btn primary" data-act="start">Start fight</button><button class="btn" data-act="reset">Reset</button></div>
     <div class="stt" style="margin-top:12px">Defender stats</div>
     ${stat('hp','Max life',500)}${stat('def','Defense',25)}${stat('dex','Dexterity',25)}${stat('str','Strength',25)}${stat('spd','Speed',25)}
-    <div class="hint">Defense and dexterity are lowered by each attacker’s distraction. Strength and speed control how hard and how often the defender hits back.</div></div>
+    <div class="hint">Each attacker’s distraction level D halves the defender’s Defense and Dexterity D times (÷ 2^D) and cuts its chance to respond to 1/(D+1). Strength sets how hard the defender hits; Speed sets its accuracy.</div></div>
   <div class="card"><div class="stt">Lobby — waiting to join</div>
     ${waiting.map(w=>`<div class="row"><span>${esc(w.name)}${w.bot?' 🤖':''}</span><button class="btn sm primary" data-act="admit" data-id="${w.id}">Send in</button></div>`).join('')||'<div class="dim" style="padding:8px 0">Nobody waiting. Share the player link above.</div>'}
     <div style="margin:10px 0"><button class="btn sm" data-act="addbot">+ Add bot</button></div>
