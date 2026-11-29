@@ -70,6 +70,7 @@ input{font:500 14px 'Inter',sans-serif;padding:9px 12px;border:1px solid var(--b
 .wb.off{opacity:.4}
 .dtab{border-collapse:collapse;font-size:12px;margin-top:8px}.dtab td,.dtab th{border:1px solid var(--bd);padding:4px 12px;text-align:right}
 #distCard ul{margin:10px 0;padding-left:18px;font-size:13px;color:var(--mid);line-height:1.6}#distCard summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--blue)}
+.note{color:var(--dim);font-style:normal;font-size:11px;margin-left:6px}
 </style>
 </head>
 <body>
@@ -107,14 +108,14 @@ input{font:500 14px 'Inter',sans-serif;padding:9px 12px;border:1px solid var(--b
       </div>
       <div class="panel">
         <div class="badge" id="badge"><b id="badgeN">0</b><span>DISTRACT</span></div>
-        <div class="pt"><div><span class="pn tgt">DEFENDER</span><span class="ps">NPC</span></div><span class="hp hud" id="defHp"></span></div>
+        <div class="pt"><div><span class="pn tgt">DEFENDER</span><span class="ps">NPC</span><span class="ps" id="defFx" style="font-weight:700;color:var(--amber)"></span></div><span class="hp hud" id="defHp"></span></div>
         <div class="bar"><i class="t" id="defBar"></i></div>
         <div class="cg" style="grid-template-columns:1fr"><div class="ci" id="defSvg"></div></div>
         <div class="chips" id="defChips"></div>
       </div>
     </div>
     <div class="bottom">
-      <div class="card logp"><div class="logh"><span>Action</span><span>Time</span></div><div class="logb" id="log"></div></div>
+      <div class="card logp"><div class="logh"><span id="logHdr">Group attack</span><span>Time (UTC)</span></div><div class="logb" id="log"></div></div>
       <div class="card st"><div class="stt">Group Status</div><div id="group"></div></div>
     </div>
     <div class="card" id="distCard"><div class="stt">How distraction works</div>
@@ -138,7 +139,7 @@ input{font:500 14px 'Inter',sans-serif;padding:9px 12px;border:1px solid var(--b
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const MAXT=25;
-const W={p:{n:'SMG',l:'Primary',i:'🔫'},s:{n:'Blowgun',l:'Secondary',i:'🎯'},m:{n:'Cattle Prod',l:'Melee',i:'⚡'},g:{n:'Grenade',l:'Temporary',i:'💣'}};
+const W={p:{n:'SMG',l:'Primary',i:'🔫',t:'SMG — standard damage'},s:{n:'Blowgun',l:'Secondary',i:'🎯',t:'Blowgun — a hit poisons the defender'},m:{n:'Cattle Prod',l:'Melee',i:'⚡',t:'Cattle Prod — 50% chance to stun on a hit'},g:{n:'Grenade',l:'Temporary',i:'💣',t:'Grenade — throw it first to unlock your other weapons'}};
 const man=c=>`<svg width="86" height="150" viewBox="0 0 90 150" fill="none" stroke="${c}" stroke-width="3"><circle cx="45" cy="18" r="13"/><path d="M45 31v59M45 45L18 68M45 45l27 23M45 90l-21 50M45 90l21 50"/></svg>`;
 $('youSvg').innerHTML=man('#8C97AA');$('defSvg').innerHTML=man('#D79AA6');
 
@@ -197,11 +198,12 @@ function render(){
   $('youP').hidden=isAdmin;
   $('waitTxt').textContent='Waiting for the host to send you into the attack…';
   const st=S.status,d=S.def;
-  $('status').textContent={lobby:'Not started',live:'FIGHT LIVE',won:'Defender down',lost:'Attackers down'}[st];
+  $('status').textContent={lobby:'Not started',live:'FIGHT LIVE',won:'Defender down',over:'Out of turns'}[st];
   $('status').className='tag '+(st==='live'?'live':st==='lobby'?'':'end');
   const bn=$('banner');
-  bn.className='banner'+(st==='won'?' win':st==='lost'?' lose':'');
-  bn.textContent=st==='lobby'?'Waiting for the host to start the fight…':st==='live'?'Fight in progress':st==='won'?'VICTORY — the defender is down':'DEFEAT — every attacker is down';
+  bn.className='banner'+(st==='won'?' win':(!isAdmin&&me&&st==='live'&&me.hp<=0)?' lose':'');
+  bn.textContent=st==='lobby'?'Waiting for the host to start the fight…':st==='live'?'Fight in progress':st==='won'?'VICTORY — the defender is down':'Fight over — everyone is out of turns';
+  if(!isAdmin&&me&&st==='live'&&me.hp<=0)bn.textContent=`You were hospitalized — you can attack again in ${me.downSec}s`;
   const dist=isAdmin?0:(me?me.dist:0);
   $('defHp').textContent=`${d.hp}/${d.max}`;$('defBar').style.width=Math.max(0,d.hp/d.max*100)+'%';
   const fm=v=>v>=10?Math.round(v):+v.toFixed(1),dE=d.def/2**dist,xE=d.dex/2**dist;
@@ -215,10 +217,13 @@ function render(){
     const can=st==='live'&&me.hp>0&&me.turns<MAXT;
     $('weapons').innerHTML=['p','s','m','g'].map(k=>{
       const dis=!can||(k==='g'?me.g:!me.g);const nx=can&&!me.g&&k==='g';
-      return `<div><div class="wl">${W[k].l}</div><button class="wb${nx?' next':''}${dis?' off':''}" data-w="${k}" title="${W[k].n}">${W[k].i}<small>${W[k].n}</small></button></div>`}).join('');
+      return `<div><div class="wl">${W[k].l}</div><button class="wb${nx?' next':''}${dis?' off':''}" data-w="${k}" title="${W[k].t}">${W[k].i}<small>${W[k].n}</small></button></div>`}).join('');
     $('weapons').querySelectorAll('button').forEach(b=>b.onclick=()=>press(b.dataset.w));
   }
-  $('log').innerHTML=S.log.map(l=>`<div class="lr ${l.c}"><span>${l.m}</span><span>${l.t}</span></div>`).join('');
+  const dt=new Date(S.t0||Date.now()),p2=n=>String(n).padStart(2,'0');
+  $('logHdr').textContent=`Group attack on ${p2(dt.getUTCDate())}/${p2(dt.getUTCMonth()+1)}/${p2(dt.getUTCFullYear()%100)}`;
+  $('defFx').textContent=[d.fx&&d.fx.poison?'☠ Poisoned':'',d.fx&&d.fx.stun?'💫 Stunned':''].filter(Boolean).join(' · ');
+  $('log').innerHTML=S.log.map(l=>`<div class="lr ${l.c}"><span>${l.m}${l.n?` <em class="note">${l.n}</em>`:''}</span><span>${l.t}</span></div>`).join('');
   $('group').innerHTML=Object.keys(S.att).map(id=>{const a=S.att[id],m=id===uid;
     return `<div class="mr"><div class="mt"><span class="${m?'me':''}">${esc(a.name)}${a.bot?' 🤖':''}</span><span class="hud dim">${a.turns}/${MAXT}</span></div><div class="tk"><i class="${m?'me':''}" style="width:${a.turns/MAXT*100}%"></i></div></div>`}).join('')||'<div class="dim">No attackers yet</div>';
   if(isAdmin)renderAdmin();
